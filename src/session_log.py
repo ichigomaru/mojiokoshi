@@ -200,11 +200,14 @@ class SegmentLogs:
                 lines.append(f'予告(編集): {yokoku_url(path)}')
         return lines
 
+    def shared_paths(self):
+        return [path for secret, path in self.saved if not secret]
+
     def preferred_path(self):
         return next((p for secret, p in self.saved if not secret), self.saved[0][1] if self.saved else None)
 
 
-def launch_maker(path):
+def maker_command():
     directory = absolute_path(load_state().get('hatsugen_maker_dir') or '~/Developer/hatsugen-maker')
     node = shutil.which('node')
     if not node:
@@ -214,8 +217,25 @@ def launch_maker(path):
     server = absolute_path(os.path.join(directory, 'server.mjs'))
     if not os.path.isfile(server):
         raise OSError(f'server.mjs が見つかりません: {directory}')
-    subprocess.Popen([absolute_path(node), server, '--log', absolute_path(path)], cwd=directory,
+    return directory, absolute_path(node), server
+
+
+def launch_maker(path):
+    directory, node, server = maker_command()
+    subprocess.Popen([node, server, '--log', absolute_path(path)], cwd=directory,
                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def start_auto_recommend(paths):
+    """共有ログのおすすめをブラウザを開かず切り離して起動する。"""
+    if not paths:
+        return
+    directory, node, server = maker_command()
+    args = [node, server, '--no-open']
+    for path in paths:
+        args.extend(['--auto', absolute_path(path)])
+    subprocess.Popen(args, cwd=directory, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def launch_yokoku():

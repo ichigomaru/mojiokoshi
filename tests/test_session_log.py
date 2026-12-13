@@ -12,6 +12,12 @@ import fusetter
 
 
 class SessionLogTest(unittest.TestCase):
+    def test_shared_paths_excludes_secrets(self):
+        tracker = log.SegmentLogs('', '', '', [])
+        self.assertEqual(tracker.shared_paths(), [])
+        tracker.saved = [(True, '/tmp/secret.json'), (False, '/tmp/shared.json')]
+        self.assertEqual(tracker.shared_paths(), ['/tmp/shared.json'])
+
     def test_edit_url_and_secret_label(self):
         path = '/tmp/logs/物語 +#&?.json'
         url = ('http://localhost:4477/?log='
