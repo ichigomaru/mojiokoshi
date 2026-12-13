@@ -98,3 +98,45 @@ class GuiLaunchTest(unittest.TestCase):
              patch.object(log, 'launch_maker') as maker, patch('builtins.print'):
             exec(code, dict(action='use', session_log=log, logs=logs, self=MagicMock()))
         maker.assert_called_once_with('/tmp/shared.json')
+
+class AutoRecommendTest(unittest.TestCase):
+    def test_shared_paths(self):
+        tracker = log.SegmentLogs('', '', '', [])
+        tracker.saved = [(True, '/tmp/secret.json'), (False, '/tmp/a.json'),
+                         (False, '/tmp/b.json')]
+        self.assertEqual(tracker.shared_paths(), ['/tmp/a.json', '/tmp/b.json'])
+
+    def test_empty_paths(self):
+        with patch.object(log.subprocess, 'Popen') as popen:
+            log.start_auto_recommend([])
+        popen.assert_not_called()
+
+    def test_detached_start(self):
+        with patch.object(log, 'load_state', return_value={'hatsugen_maker_dir': '~/custom'}), \
+             patch.object(log.shutil, 'which', return_value='/usr/bin/node'), \
+             patch.object(log.os.path, 'isfile', return_value=True), \
+             patch.object(log.subprocess, 'Popen') as popen:
+            log.start_auto_recommend(['/tmp/a.json', '/tmp/b.json'])
+        directory = log.absolute_path('~/custom')
+        self.assertEqual(popen.call_args.args[0], [
+            '/usr/bin/node', os.path.join(directory, 'server.mjs'), '--no-open',
+            '--auto', '/tmp/a.json', '--auto', '/tmp/b.json'])
+        self.assertEqual(popen.call_args.kwargs['cwd'], directory)
+        self.assertTrue(popen.call_args.kwargs['start_new_session'])
+
+    def test_gui_starts_before_question_even_when_later(self):
+        source = os.path.join(os.path.dirname(__file__), '..', 'src', 'gui.py')
+        with open(source, encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+        branch = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
+                      and ast.unparse(node.test) == 'logs.saved')
+        code = compile(ast.Module(body=[branch], type_ignores=[]), source, 'exec')
+        events = []
+        logs = MagicMock()
+        logs.shared_paths.return_value = ['/tmp/a.json']
+        gui = MagicMock()
+        gui.show_message.side_effect = lambda *a, **k: events.append('question') or 'later'
+        with patch.object(log, 'launch_yokoku', side_effect=lambda: events.append('yokoku')), \
+             patch.object(log, 'start_auto_recommend', side_effect=lambda p: events.append(p)):
+            exec(code, dict(session_log=log, logs=logs, self=gui))
+        self.assertEqual(events, ['yokoku', ['/tmp/a.json'], 'question'])

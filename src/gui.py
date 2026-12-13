@@ -769,6 +769,14 @@ class MojiOkoshiGUI:
                                   "通知は送りませんでした。")
             report_log_errors()
             if logs.saved:
+                try:
+                    session_log.launch_yokoku()
+                except OSError as e:
+                    print(f"予告を起動できませんでした: {e}")
+                try:
+                    session_log.start_auto_recommend(logs.shared_paths())
+                except OSError as e:
+                    print(f"自動おすすめを起動できませんでした: {e}")
                 action = self.show_message("発言まとめ", "発言まとめメーカーも使いますか?",
                                            buttons=(("あとで", "later"), ("使う", "use")))
                 if action == "use":
