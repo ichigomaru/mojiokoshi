@@ -6,11 +6,13 @@ import threading
 import queue
 import os
 import re
+import time
 import datetime  
 import soundfile as sf 
 
 
 from laughter import LaughterDetector, laugh_before, HALLUCINATION_PHRASES, _PUNCTUATION
+from marks import mark_line, split_at_marks
 
 
 # ----- 設定項目 -----
@@ -54,6 +56,20 @@ def clean_transcription(result):
             continue
         kept.append(text)
     return collapse_repeats("".join(kept)).strip()
+
+
+def transcription_pieces(result, marks):
+    """Whisper の結果を、印の所で分けた文章と印の行の並びにする。marks は [(秒, 印の行), ...]"""
+    segments = result.get("segments")
+    if not marks or not segments:
+        return [clean_transcription(result)] + [line for _, line in marks]
+    pieces = []
+    for part, line in split_at_marks(segments, marks):
+        pieces.append(clean_transcription({"segments": part}))
+        if line:
+            pieces.append(line)
+    return pieces
+
 
 def split_mic_virtual(data):
     """
@@ -113,7 +129,8 @@ class MojiOkoshi:
         self.last_wav_path = None
         threading.Thread(target=self._load_model, daemon=True).start()
 
-        # キューの中身は (シーン名, 音声データ) か、終了の合図の None
+        # キューの中身は (シーン名, 音声データ, 印) か、終了の合図の None。
+        # 印は [(音声の先頭からの秒, 印の行), ...]。印だけで音声が無いときは音声データが None
         self.audio_queue = queue.Queue()
         self.text_results = []
         self.stop_flag = threading.Event()
@@ -145,6 +162,8 @@ class MojiOkoshi:
         self.current_text_log_path = None
         
         self.partial_audio_buffer = []
+        self.pending_marks = []    # バッファの音声に付いた印 [(先頭からのフレーム数, 印の行), ...]
+        self.last_block_at = None  # 最後に音声が届いた時刻 (time.monotonic)
         self.blocksize = int(RECORD_SEC * SAMPLE_RATE) # 48k
         self.buffer_target_size = int(BUFFER_SEC * SAMPLE_RATE) # 10秒分 (48k)
         
@@ -197,6 +216,7 @@ class MojiOkoshi:
         # 処理キューには 48kHz / 全チャンネルのデータをそのまま渡す
         with self.buffer_lock:
             self.partial_audio_buffer.append(indata.copy())
+            self.last_block_at = time.monotonic()
             total_frames = sum(data.shape[0] for data in self.partial_audio_buffer)
             if total_frames >= self.buffer_target_size:
                 self._flush_buffer_locked()
@@ -207,11 +227,34 @@ class MojiOkoshi:
         バッファの音声を、録音した時点のシーン名を付けてキューに送る。
         buffer_lock を持った状態で呼ぶこと。
         """
-        if not self.partial_audio_buffer:
+        if not self.partial_audio_buffer and not self.pending_marks:
             return
-        combined_data = np.concatenate(self.partial_audio_buffer, axis=0)
-        self.audio_queue.put((self.current_scene, combined_data))
+        combined_data = np.concatenate(self.partial_audio_buffer, axis=0) if self.partial_audio_buffer else None
+        frames = 0 if combined_data is None else combined_data.shape[0]
+        marks = [(min(at, frames) / SAMPLE_RATE, line) for at, line in self.pending_marks]
+        self.audio_queue.put((self.current_scene, combined_data, marks))
         self.partial_audio_buffer = []
+        self.pending_marks = []
+
+    def add_mark(self, elapsed):
+        """
+        今の位置に印を付ける (elapsed は txt に書く録音時間)。録音中でなければ何もせず False。
+        言葉の途中で切れないように音声は区切らず、文字起こしのあとで近い文の切れ目に入れる。
+        """
+        with self.buffer_lock:
+            if not self.is_running:
+                return False
+            frames = sum(data.shape[0] for data in self.partial_audio_buffer)
+            if self.last_block_at is not None:  # 音声は RECORD_SEC ごとに届くので、まだ届いていない分を足す
+                frames += int(min(time.monotonic() - self.last_block_at, RECORD_SEC) * SAMPLE_RATE)
+            self.pending_marks.append((frames, mark_line(elapsed)))
+        return True
+
+    def _add_pieces(self, pieces, scene_name):
+        for text in pieces:
+            if text:  # 無音などで何も残らなかったら追加しない
+                self.text_results.append(text)
+                self.add_transcription(text, scene_name)
 
     def transcribe_worker(self):
         """キューの音声を順番に文字起こしする。終了の合図 (None) は stop() が最後に入れる。"""
@@ -222,8 +265,14 @@ class MojiOkoshi:
                 print("文字起こしスレッドを終了しました。")
                 break
 
-            scene_name, data = item # data は 48kHz / 3ch
+            scene_name, data, marks = item # data は 48kHz / 3ch
             if not self._wait_for_model():
+                # 文字起こしはしないが、WAV を聞き直すときのために印の時刻は即時ログに残す
+                for _, line in marks:
+                    self._append_text_log(line + "\n")
+                continue
+            if data is None:
+                self._add_pieces([line for _, line in marks], scene_name)
                 continue
             processed_index += 1
             total_queue = processed_index + self.audio_queue.qsize()
@@ -235,7 +284,7 @@ class MojiOkoshi:
                 mono = to_whisper_mono(data)
 
                 if mono.size == 0:
-                    text = "[音声なし]"
+                    pieces = ["[音声なし]"] + [line for _, line in marks]
                 else:
                     # リサンプリング (48kHz -> 16kHz)
                     resampled = librosa.resample(mono, orig_sr=SAMPLE_RATE, target_sr=TARGET_SR)
@@ -243,15 +292,13 @@ class MojiOkoshi:
 
                     # Whisperで文字起こし
                     result = self.model.transcribe(resampled, language=LANGUAGE)
-                    text = clean_transcription(result)
-                    print(text)
+                    pieces = transcription_pieces(result, marks)
+                    print("\n".join(pieces))
             except Exception as e:
-                text = f"[文字起こしエラー: {str(e)[:50]}...]"
-                print(text)
+                pieces = [f"[文字起こしエラー: {str(e)[:50]}...]"] + [line for _, line in marks]
+                print(pieces[0])
 
-            if text:  # 無音などで何も残らなかったら追加しない
-                self.text_results.append(text)
-                self.add_transcription(text, scene_name)
+            self._add_pieces(pieces, scene_name)
             if result is not None and result.get("segments"):
                 try:
                     mic, _ = split_mic_virtual(data)
@@ -277,6 +324,7 @@ class MojiOkoshi:
         self.audio_queue = queue.Queue()
         with self.buffer_lock:
             self.partial_audio_buffer = []
+            self.pending_marks = []
         self.update_progress('idle', 0, 0)
         self.wav_paths = []
         self.last_wav_path = None
@@ -347,6 +395,7 @@ class MojiOkoshi:
 
             blocksize = int(RECORD_SEC * SAMPLE_RATE) # 48000Hz基準
             self.stream = sd.InputStream(callback=self.audio_callback, blocksize=blocksize)
+            self.last_block_at = time.monotonic()
             self.stream.start()
             self.is_running = True
             print(f"{RECORD_SEC}秒間隔で録音開始...")
@@ -421,7 +470,7 @@ class MojiOkoshi:
         with self.buffer_lock:
             if self.partial_audio_buffer:
                 print(f"残りの音声データ ({sum(data.shape[0] for data in self.partial_audio_buffer)}フレーム) をキューに追加します。")
-                self._flush_buffer_locked()
+            self._flush_buffer_locked()
 
         self.is_paused = True
         self._append_text_log("--- 一時停止 ---\n")
