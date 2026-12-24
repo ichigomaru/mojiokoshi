@@ -1,5 +1,6 @@
 import datetime
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -31,6 +32,8 @@ MUTED = "#6B6862"
 TRACK = "#C9C6BD"         # 進捗バーの残り
 DISABLED = "#B9B6AE"
 GREEN = "#2F8F46"
+
+LOG_DIR = "log/scenario_log"  # 保存した txt の場所
 
 
 _insert_newlines_ja = session_log.insert_newlines_ja
@@ -176,6 +179,8 @@ class MojiOkoshiGUI:
         self.history_frame.grid(row=4, column=0, sticky="nsew", pady=(10, 0))
         self.history_frame.grid_columnconfigure(0, weight=1)
         self.history_rows = []
+        self.log_window = None
+        self._key_button(body, "ログ", self.show_logs, width=64).grid(row=5, column=0, sticky="e", pady=(8, 0))
 
     # ------------------------------------------------------------------
     # 入力ダイアログ (最初のシーン名・シナリオタイトル共通)
@@ -284,6 +289,39 @@ class MojiOkoshiGUI:
 
         self._run_modal(dialog, main_button)
         return result["value"]
+
+    # ------------------------------------------------------------------
+    # 保存済みのログ
+    # ------------------------------------------------------------------
+    def show_logs(self):
+        """保存済みの txt を新しい順に並べる。押すとテキストエディットで開く"""
+        if self.log_window is not None and self.log_window.winfo_exists():
+            self.log_window.destroy()
+        window = self.log_window = ctk.CTkToplevel(self.root, fg_color=BODY)
+        window.title("ログ")
+        window.geometry("420x420+%d+%d" % (self.root.winfo_rootx() + 40, self.root.winfo_rooty() + 40))
+        window.attributes("-topmost", True)  # メイン画面が -topmost なので、そろえないと後ろに隠れる
+        window.grid_columnconfigure(0, weight=1)
+        window.grid_rowconfigure(0, weight=1)
+        frame = ctk.CTkScrollableFrame(window, fg_color=KEY, corner_radius=0,
+                                       scrollbar_button_color=TRACK, scrollbar_button_hover_color=MUTED)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.grid_columnconfigure(1, weight=1)
+        for i, (title, path, modified) in enumerate(session_log.list_logs(session_log.absolute_path(LOG_DIR))):
+            day = datetime.datetime.fromtimestamp(modified).strftime("%Y/%m/%d")
+            ctk.CTkLabel(frame, text=day, font=self.font_mono, text_color=MUTED).grid(
+                row=i, column=0, sticky="w", padx=(10, 8))
+            ctk.CTkButton(frame, text=title, anchor="w", height=32, corner_radius=4, font=self.font_body,
+                          fg_color="transparent", hover_color=KEY_HOVER, text_color=INK,
+                          command=lambda p=path: self.open_log(p)).grid(row=i, column=1, sticky="ew")
+        window.bind("<Escape>", lambda e: window.destroy())
+        window.after(50, window.focus_force)
+
+    def open_log(self, path):
+        self.log_window.destroy()  # 前に出たままだと開いた txt に重なる
+        result = subprocess.run(["open", "-e", path], capture_output=True, text=True)
+        if result.returncode:
+            self.show_message("ログ", f"開けませんでした: {result.stderr.strip()}")
 
     def ask_initial_scene_name(self):
         """最初のシーン名を入力 (「デフォルト」なら default)"""
@@ -624,7 +662,7 @@ class MojiOkoshiGUI:
                          _insert_newlines_en if LANGUAGE == "en" else lambda text: text)
             formatted_text = session_log.scene_text(scenes, formatter=formatter)
 
-            directory = session_log.absolute_path("log/scenario_log")
+            directory = session_log.absolute_path(LOG_DIR)
             os.makedirs(directory, exist_ok=True)
             filename = os.path.join(directory, f"{final_title}.txt")
             with open(filename, "w", encoding="utf-8") as f:

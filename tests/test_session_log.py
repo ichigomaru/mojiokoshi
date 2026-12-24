@@ -18,6 +18,19 @@ class SessionLogTest(unittest.TestCase):
         tracker.saved = [(True, '/tmp/secret.json'), (False, '/tmp/shared.json')]
         self.assertEqual(tracker.shared_paths(), ['/tmp/shared.json'])
 
+    def test_list_logs_newest_first_txt_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(log.list_logs(os.path.join(directory, 'none')), [])
+            for i, name in enumerate(('古い.txt', '新しい.v2.txt', '.隠し.txt', 'メモ.md')):
+                path = os.path.join(directory, name)
+                open(path, 'w').close()
+                os.utime(path, (1000 + i, 1000 + i))
+            os.mkdir(os.path.join(directory, 'other'))
+            os.mkdir(os.path.join(directory, 'フォルダ.txt'))
+            self.assertEqual(log.list_logs(directory), [
+                ('新しい.v2', os.path.join(directory, '新しい.v2.txt'), 1001),
+                ('古い', os.path.join(directory, '古い.txt'), 1000)])
+
     def test_edit_url_and_secret_label(self):
         path = '/tmp/logs/物語 +#&?.json'
         url = ('http://localhost:4477/?log='
