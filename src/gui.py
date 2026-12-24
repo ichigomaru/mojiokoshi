@@ -89,10 +89,6 @@ class MojiOkoshiGUI:
         # Polling for progress updates
         self.update_progress()
 
-        # 最初のシーン名を入力
-        initial_scene = self.ask_initial_scene_name()
-        if initial_scene:
-            self.add_scene_to_history(initial_scene)
         self.update_switch_scene_button_state()
 
     # ------------------------------------------------------------------
@@ -144,7 +140,8 @@ class MojiOkoshiGUI:
             placeholder_text_color="#A09C93")
         self.scene_title_entry.grid(row=0, column=1, sticky="ew", padx=(0, 8))
         self.scene_title_entry.bind("<KeyRelease>", self.on_scene_title_change)
-        self.scene_title_entry.bind("<Return>", lambda e: self.switch_scene())
+        # 空欄の Enter では切り替えない (変換の確定で続けて押したときに、シーンが増えないように)
+        self.scene_title_entry.bind("<Return>", lambda e: self.scene_title_entry.get().strip() and self.switch_scene())
         self.switch_scene_button = self._key_button(keys, "＋ SCENE", self.switch_scene, width=100)
         self.switch_scene_button.grid(row=0, column=2)
         self.mark_button = self._key_button(keys, "★", self.add_mark, width=48, state="disabled")
@@ -183,55 +180,8 @@ class MojiOkoshiGUI:
         self._key_button(body, "ログ", self.show_logs, width=64).grid(row=5, column=0, sticky="e", pady=(8, 0))
 
     # ------------------------------------------------------------------
-    # 入力ダイアログ (最初のシーン名・シナリオタイトル共通)
+    # ダイアログ
     # ------------------------------------------------------------------
-    def ask_text(self, title, message, placeholder="", ok_text="OK", secondary_text=None):
-        """
-        1行入力のダイアログを出し、("ok", テキスト) / ("secondary", None) / ("close", None) を返す。
-        メイン画面は -topmost なので、開いている間だけ外してダイアログを -topmost にする
-        (macOS では transient を付けると -topmost が効かないので付けない)。
-        """
-        dialog = ctk.CTkToplevel(self.root, fg_color=BODY)
-        dialog.title(title)
-        dialog.resizable(False, False)
-        dialog.grid_columnconfigure((0, 1), weight=1, uniform="btn")
-
-        result = {"action": "close", "text": None}
-
-        ctk.CTkLabel(dialog, text=message, font=self.font_scene, text_color=INK).grid(
-            row=0, column=0, columnspan=2, sticky="w", padx=18, pady=(16, 8))
-        entry = ctk.CTkEntry(dialog, placeholder_text=placeholder, width=320, height=38, corner_radius=6,
-                             font=self.font_body, fg_color=KEY, border_color=KEY_BORDER, border_width=1,
-                             text_color=INK, placeholder_text_color="#A09C93")
-        entry.grid(row=1, column=0, columnspan=2, sticky="ew", padx=18)
-        warning = ctk.CTkLabel(dialog, text="", font=self.font_tag, text_color=ORANGE, height=16)
-        warning.grid(row=2, column=0, columnspan=2, sticky="w", padx=18)
-
-        def on_ok():
-            text = entry.get().strip()
-            if not text:
-                warning.configure(text="入力してください")
-                return
-            result.update(action="ok", text=text)
-            dialog.destroy()
-
-        def on_secondary():
-            result["action"] = "secondary"
-            dialog.destroy()
-
-        if secondary_text:
-            self._key_button(dialog, secondary_text, on_secondary).grid(
-                row=3, column=0, sticky="ew", padx=(18, 5), pady=(2, 16))
-        self._key_button(dialog, ok_text, on_ok, primary=True).grid(
-            row=3, column=1 if secondary_text else 0, columnspan=1 if secondary_text else 2,
-            sticky="ew", padx=(5, 18) if secondary_text else 18, pady=(2, 16))
-
-        entry.bind("<Return>", lambda e: on_ok())
-        dialog.bind("<Escape>", lambda e: on_secondary() if secondary_text else dialog.destroy())
-
-        self._run_modal(dialog, entry)
-        return result["action"], result["text"]
-
     def _run_modal(self, dialog, focus_widget):
         """
         ダイアログを前面に出して閉じるまで待つ。
@@ -323,19 +273,6 @@ class MojiOkoshiGUI:
         if result.returncode:
             self.show_message("ログ", f"開けませんでした: {result.stderr.strip()}")
 
-    def ask_initial_scene_name(self):
-        """最初のシーン名を入力 (「デフォルト」なら default)"""
-        action, text = self.ask_text("シーン名を入力", "最初のシーン名を入力してください",
-                                     placeholder="例: はじめ", secondary_text="デフォルト")
-        if action == "ok":
-            name = text
-        elif action == "secondary":
-            name = "default"
-        else:
-            return None
-        self.mojiokoshi.switch_scene(name)
-        return name
-
     # ------------------------------------------------------------------
     # シーン
     # ------------------------------------------------------------------
@@ -356,14 +293,13 @@ class MojiOkoshiGUI:
     def update_switch_scene_button_state(self):
         """
         シーン切り替えボタンの状態を更新。重複シーン名があればボタンを無効化し警告を表示。
-        有効なシーン名が入力されたらボタンを有効化し警告を消す。
+        空欄のときは時刻をシーン名にするので、押せるままにする。
         """
         scene_title = self.scene_title_entry.get().strip()
         if self._warning_shown:
             self.scene_warning_label.configure(text="")
             self._warning_shown = False
-        # If empty or stopping, disable button
-        if not scene_title or self.state in ("paused", "stopping", "posting"):
+        if self.state in ("paused", "stopping", "posting"):
             self.switch_scene_button.configure(state="disabled")
             return
         if scene_title in self.mojiokoshi.scene_transcriptions:
@@ -414,14 +350,20 @@ class MojiOkoshiGUI:
         current = _format_elapsed(self.scene_clock.elapsed(len(self.history_rows) - 1, now))
         self.scene_no_label.configure(text=f"SCENE {len(self.history_rows):02d} · {current}")
 
+    def _next_scene_name(self):
+        """入力欄のシーン名。空欄なら今の時刻 (同じ分に使っていれば秒まで付ける)"""
+        name = self.scene_title_entry.get().strip()
+        if name:
+            return name
+        now = datetime.datetime.now()
+        name = now.strftime("%H:%M")
+        return now.strftime("%H:%M:%S") if name in self.mojiokoshi.scene_transcriptions else name
+
     def switch_scene(self):
         if self.state in ("paused", "stopping", "posting"):
             self._show_warning("停止処理中は切り替えられません")
             return
-        scene_title = self.scene_title_entry.get().strip()
-        if not scene_title:
-            self._show_warning("シーン名を入力してください")
-            return
+        scene_title = self._next_scene_name()
 
         # MojiOkoshiのswitch_sceneメソッドを呼び出す
         # 戻り値がFalseなら、重複などの理由で失敗したと判断
@@ -465,8 +407,8 @@ class MojiOkoshiGUI:
         except Exception as e:
             self.show_message("エラー", f"録音を開始できませんでした: {e}")
             return
-        if not self.history_rows:  # 最初のシーン名を入れずに始めたときも、時間を数えられるようにする
-            self.add_scene_to_history(self.mojiokoshi.current_scene)
+        if not self.history_rows:  # 最初のシーン。入力欄に名前があればそれ、無ければ時刻
+            self.switch_scene()
         self.recording_date = datetime.date.today().isoformat()
         self.state = "recording"
         now = time.time()
