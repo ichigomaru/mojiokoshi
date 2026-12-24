@@ -51,6 +51,20 @@ def save_state(scenario, day, path=None):
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+def list_logs(directory):
+    """保存済みの txt を新しい順に [(タイトル, パス, 更新時刻), ...] で返す。フォルダが無ければ空"""
+    logs = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                title, ext = os.path.splitext(entry.name)
+                if ext == '.txt' and not title.startswith('.') and entry.is_file():
+                    logs.append((title, entry.path, entry.stat().st_mtime))
+    except FileNotFoundError:
+        pass
+    return sorted(logs, key=lambda log: log[2], reverse=True)
+
+
 def base_title(scenario, day):
     return f'{scenario}_{day}日目' if day else scenario
 
