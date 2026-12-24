@@ -8,6 +8,7 @@ import subprocess
 from urllib.parse import quote
 
 from fusetter import BODY_LIMIT, split_log
+from marks import remove_marks, space_marks
 
 HATSUGEN_PORT = 4477
 YOKOKU_PORT = 4479
@@ -67,8 +68,8 @@ def insert_newlines_ja(text):
 
 
 def scene_text(scenes, headers=True, formatter=insert_newlines_ja):
-    return formatter(''.join((f'【{name}】\n' if headers else '') + text + '\n\n'
-                             for name, text in scenes.items()))
+    return space_marks(formatter(''.join((f'【{name}】\n' if headers else '') + text + '\n\n'
+                                         for name, text in scenes.items())))
 
 
 def group_segments(scenes, choices, scene_laugh_before=None):
@@ -124,7 +125,9 @@ def build_segments(base, segments, formatter=insert_newlines_ja):
             shared_count += count
         title = stem + '_ログ' + (str(offset + 1) if offset else '')
         pairs = flatten_segments([(title, text)])
-        segment.update(text=text, plain_text=scene_text(segment['scenes'], False, formatter), posts=pairs)
+        # 発言まとめでは印の行が発言として拾われるので、渡すログからは除く
+        unmarked = {name: remove_marks(t) for name, t in segment['scenes'].items()}
+        segment.update(text=text, plain_text=scene_text(unmarked, False, formatter), posts=pairs)
     return segments
 
 

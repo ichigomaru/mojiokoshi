@@ -144,6 +144,8 @@ class MojiOkoshiGUI:
         self.scene_title_entry.bind("<Return>", lambda e: self.switch_scene())
         self.switch_scene_button = self._key_button(keys, "＋ SCENE", self.switch_scene, width=100)
         self.switch_scene_button.grid(row=0, column=2)
+        self.mark_button = self._key_button(keys, "★", self.add_mark, width=48, state="disabled")
+        self.mark_button.grid(row=0, column=3, padx=(8, 0))
 
         # --- 進み具合 (四角いバー) とモデル状態 ---
         self.progress_bar = ctk.CTkProgressBar(body, height=5, corner_radius=0,
@@ -395,9 +397,20 @@ class MojiOkoshiGUI:
         self.root.focus_set()  # プレースホルダーを表示に戻す
         self.update_switch_scene_button_state()
 
+    def add_mark(self):
+        """★: 後で見返したい所に印を付ける"""
+        if self.state != "recording":
+            return
+        elapsed = self._recording_time()
+        if self.mojiokoshi.add_mark(elapsed):
+            self._set_status(f"★ {elapsed}", ORANGE)
+
     # ------------------------------------------------------------------
     # 録音
     # ------------------------------------------------------------------
+    def _recording_time(self):
+        return _format_elapsed(self.scene_clock.total(time.time()) - self.total_offset)
+
     def toggle_recording(self):
         """REC/STOP ボタン: 待機中なら録音開始、録音中なら停止"""
         if self.state == "idle":
@@ -809,11 +822,11 @@ class MojiOkoshiGUI:
     # 定期更新
     # ------------------------------------------------------------------
     def update_record_status(self):
+        self.mark_button.configure(state="normal" if self.state == "recording" else "disabled")
         if self.state == "recording":
             self._blink = not self._blink
             self.record_status_label.configure(text="● REC" if self._blink else "  REC", text_color=ORANGE)
-            self.timer_label.configure(text=_format_elapsed(self.scene_clock.total(time.time()) - self.total_offset),
-                                       text_color=ORANGE)
+            self.timer_label.configure(text=self._recording_time(), text_color=ORANGE)
         elif self.state == "paused":
             self.record_status_label.configure(text="❚❚ PAUSED", text_color=DISPLAY_TEXT)
             self.timer_label.configure(text_color=DISPLAY_MUTED)
